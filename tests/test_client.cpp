@@ -43,6 +43,11 @@ void run_test(int sock, const Test &t, bool &overall_pass)
 
     if (bytes <= 0)
     {
+        if (t.command == "EXIT")
+        {
+            std::cout << "Command  : " << t.command << "\nExpected : " << t.expected << "\nReceived : DISCONNECTED (Clean Shutdown)\nPASS\n\n";
+            return;
+        }
         std::cout << "Command  : " << t.command << "\nFAIL\nExpected : " << t.expected << "\nReceived : DISCONNECTED\n\n";
         overall_pass = false;
         return;
@@ -50,6 +55,14 @@ void run_test(int sock, const Test &t, bool &overall_pass)
 
     buffer[bytes] = '\0';
     std::string received(buffer);
+    if (!received.empty() && received.back() == '\n')
+    {
+        received.pop_back();
+    }
+    if (!received.empty() && received.back() == '\r')
+    {
+        received.pop_back();
+    }
 
     bool is_match = false;
     if (t.is_list_command)

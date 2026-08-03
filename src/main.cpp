@@ -91,12 +91,12 @@ int main() {
             if (bytes > 0) {
                 buffer[bytes] = '\0';
                 const Command cmd = parser.parse(buffer);
-                const std::string response = executor.execute(cmd);
+                std::string response = executor.execute(cmd);
 
                 if (response == "SESSION TERMINATED") {
                     break;
                 }
-
+                response += "\n";
                 if (send(client_fd, response.c_str(), response.size(), 0) == -1) {
                     perror("send");
                     break;
