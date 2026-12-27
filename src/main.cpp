@@ -18,6 +18,22 @@ namespace {
 constexpr int kPort = 8080;
 constexpr int kBacklog = 5;
 constexpr std::size_t kBufferSize = 1024;
+
+bool send_all(int socket_fd, const std::string &message) {
+    std::size_t sent = 0;
+    while (sent < message.size()) {
+        const ssize_t bytes = send(
+            socket_fd,
+            message.data() + sent,
+            message.size() - sent,
+            0);
+        if (bytes <= 0) {
+            return false;
+        }
+        sent += static_cast<std::size_t>(bytes);
+    }
+    return true;
+}
 }
 
 int main() {
@@ -76,7 +92,11 @@ int main() {
         }
         cerr << "Client connected..." << endl;
 
-        while (true) {
+        bool connected = true;
+        bool framed_client = false;
+        bool first_request = true;
+        std::string pending;
+        while (connected) {
             char buffer[kBufferSize + 1]{};
             const ssize_t bytes = recv(
                 client_fd,
@@ -89,19 +109,43 @@ int main() {
             }
 
             if (bytes > 0) {
-                buffer[bytes] = '\0';
-                const Command cmd = parser.parse(buffer);
-                std::string response = executor.execute(cmd);
+                pending.append(buffer, static_cast<std::size_t>(bytes));
+                std::size_t newline = std::string::npos;
+                while ((newline = pending.find('\n')) != std::string::npos) {
+                    std::string request = pending.substr(0, newline);
+                    pending.erase(0, newline + 1);
+                    if (!request.empty() && request.back() == '\r') {
+                        request.pop_back();
+                    }
+                    if (request.empty()) {
+                        continue;
+                    }
 
-                if (response == "SESSION TERMINATED") {
-                    break;
-                }
-                response += "\n";
-                if (send(client_fd, response.c_str(), response.size(), 0) == -1) {
-                    perror("send");
-                    break;
-                }
+                    if (first_request) {
+                        first_request = false;
+                        if (request == "MINI-REDIS-CLIENT/1") {
+                            framed_client = true;
+                            continue;
+                        }
+                    }
 
+                    const Command cmd = parser.parse(request);
+                    std::string response = executor.execute(cmd);
+                    if (response == "SESSION TERMINATED") {
+                        connected = false;
+                        break;
+                    }
+
+                    response += "\n";
+                    if (framed_client) {
+                        response.push_back('\0');
+                    }
+                    if (!send_all(client_fd, response)) {
+                        perror("send");
+                        connected = false;
+                        break;
+                    }
+                }
             } else {
                 perror("recv");
                 break;

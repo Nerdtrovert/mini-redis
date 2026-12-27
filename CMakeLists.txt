@@ -14,3 +14,7 @@ add_executable(mini-redis
 )
 
 target_include_directories(mini-redis PRIVATE src)
+
+add_executable(mini-redis-client
+    src/client.cpp
+)

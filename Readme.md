@@ -2,105 +2,125 @@
 
 ## Overview
 
-Mini Redis is a Redis-inspired, in-memory key-value database written in modern C++. It runs as a TCP server, accepts commands from clients over a network socket, stores data in memory for fast access, and supports simple file persistence using `SAVE` and `LOAD`.
+Mini Redis is an educational in-memory key-value store written in C++17. It demonstrates basic TCP connection handling, text command parsing, in-memory state management, and file persistence.
 
-This project was built to understand how an in-memory database works before exploring the Redis source code. The focus is on the core building blocks of a database server: socket programming, command parsing, hash-based storage, request processing, and persistence.
+---
+
+## Version History
+
+### v1: Foundation
+- **Goal**: Understand the building blocks of a database server from scratch.
+- **Features**: Basic in-memory storage (`SET`, `GET`, `DEL`), TCP server on port 8080, command-line interface via netcat.
+- **Architecture**: Monolithic design with tight coupling between networking, parsing, and storage.
+- **Outcome**: A working prototype that taught socket programming, request-response cycles, and hash-based storage.
+
+### v2: Refinement (Current)
+- **Goal**: Elevate the prototype into a modular, maintainable system that mirrors real-world database architecture.
+- **Key Improvements**:
+  - **Separation of Concerns**: Split networking, parsing, execution, and storage into distinct components.
+  - **Command Parsing**: A dedicated parser separates a command, its first argument, and any remaining value text.
+  - **Extensible Command System**: Designed for easy addition of new commands (e.g., `LIST`, `COUNT`, `SAVE`, `LOAD`).
+  - **Persistent State**: Added file-based persistence via `SAVE`/`LOAD` to synchronize memory with disk.
+  - **Input and Connection Handling**: Missing required arguments and unknown commands produce error replies; client disconnects end the current session.
+  - **C++ Features**: Uses `std::optional` and `std::unordered_map`.
+- **Architecture**: Layered design with clear interfaces between components (see Architecture section below).
+- **Outcome**: A modular and extensible codebase for exploring database and systems concepts.
 
 ---
 
 ## Features
 
-- In-memory key-value storage using `std::unordered_map`
-- TCP server that accepts client connections on port **8080**
-- Persistent client sessions supporting multiple commands per connection
-- File persistence using `SAVE` and `LOAD` with `redis.txt`
-- Graceful handling of invalid or unknown commands
-- Simple, modular architecture separating networking, parsing, execution, and storage
-
----
-
-## Supported Commands
-
-```
-SET <key> <value>
-GET <key>
-DEL <key>
-EXISTS <key>
-LIST
-COUNT
-CLEAR
-SAVE
-LOAD
-HELP
-EXIT
-```
+- **In-Memory Storage**: Average O(1) lookup complexity using `std::unordered_map`.
+- **TCP Server**: Listens on port 8080. The server handles one client at a time: it accepts a connection and processes it until the client disconnects or sends `EXIT`, then accepts another.
+- **Persistent Client Sessions**: A client can issue multiple newline-delimited commands over one TCP connection.
+- **File Persistence**: `SAVE` writes memory to `redis.txt`; `LOAD` reconstructs state from disk.
+- **Command Set**: 
+  - Data manipulation: `SET`, `GET`, `DEL`, `EXISTS`
+  - Utilities: `LIST`, `COUNT`, `CLEAR`, `HELP`, `EXIT`
+  - Persistence: `SAVE`, `LOAD`
+- **Input Handling**: Missing required arguments and unknown commands receive error replies. See Parsing behavior for cases that are not validated.
+- **Modular Design**: Each component (`Parser`, `CommandExecutor`, `Storage`) has a single responsibility and clear interface.
 
 ---
 
 ## Architecture
 
+The v2 architecture embraces clean separation of concerns, making the system understandable, testable, and extensible:
+
 ```
-                Client (netcat)
-                      │
-                      ▼
-                TCP Socket Server
-                 (main.cpp)
-                      │
-                      ▼
-                 Parser.cpp
-                      │
-                      ▼
-              Command Structure
-                      │
-                      ▼
-           CommandExecutor.cpp
-                      │
-          ┌───────────┴───────────┐
-          ▼                       ▼
-     Storage.cpp            Response Builder
+                                Client (telnet/nc)
+                                      │
+                                      ▼
+                           [ TCP Socket Server ]
+                     (main.cpp: blocking accept/recv loop)
+                                      │
+                                      ▼
+                                 [ Parser ]
+                               (Parser.cpp:parse)
+                                      │
+                                      ▼
+                        [ Command Structure ]
+                         (Command.h:Command)
+                                      │
+                                      ▼
+                        [ Command Executor ]
+                     (CommandExecutor.cpp:execute)
+                                      │
+          ┌───────────────────────┴───────────────────────┐
+          ▼                                               ▼
+     [ Storage Layer ]                            [ Response Builder ]
+   (Storage.cpp:get/set)                   (CommandExecutor.cpp:respond)
+          │                                               │
+          ▼                                               ▼
+   std::unordered_map<std::string, std::string>      Formatted TCP Response
           │
           ▼
-   std::unordered_map
+      [ Persistence Layer ]
+   (Storage.cpp:saveToFile/loadFromFile)
           │
           ▼
-      redis.txt
+           redis.txt (on disk)
 ```
 
-The server accepts a client connection, receives a text command, and passes it to the parser. The parser converts the request into a `Command` object, which is processed by the command executor. The executor performs operations on the in-memory storage and generates a response. `SAVE` and `LOAD` synchronize the database with `redis.txt`.
+### Data Flow
+1. **Connection Handling**: `main.cpp` uses blocking `accept` and `recv` calls. It serves one client connection at a time until that client disconnects or sends `EXIT`; other clients wait in the listen backlog.
+2. **Request Framing and Parsing**: The server buffers received TCP bytes until newline delimiters, strips an optional trailing carriage return, and passes each non-empty line to `Parser`. `Parser` creates a `Command` object containing a command string and optional argument/value strings.
+3. **Command Execution**: The `CommandExecutor` takes the parsed command, interacts with `Storage` to perform operations (e.g., `SET` inserts into the hash map), and builds a response.
+4. **Storage & Persistence**: 
+   - In-flight operations use the in-memory `std::unordered_map`.
+   - `SAVE` writes the map to `redis.txt`, one `key,value` pair per line.
+   - `LOAD` reads `redis.txt` on demand; data is not automatically loaded at startup.
+5. **Response Generation**: Replies are plain text. The built-in client uses a handshake and NUL-terminated responses; raw clients receive newline-terminated replies.
+
+### Parsing behavior
+
+- Empty lines are ignored by the server, and an empty or whitespace-only command is parsed as an empty command and reported as unknown.
+- Missing arguments for commands such as `SET` and `GET` produce usage errors.
+- For `SET`, everything after the key (after leading whitespace) is treated as the value, so values can contain spaces.
+- For commands that take only a key, additional trailing text is currently ignored; argument counts and key/value contents are not otherwise validated.
+- Commands are case-sensitive.
 
 ---
 
 ## Tech Stack
 
 ### Language
-
-- C++17
+- **C++17**: Modern features for safety and expressiveness (`std::optional`, structured bindings, filesystem-agnostic file I/O).
 
 ### Platform
+- **POSIX-Compatible**: Tested on Linux and macOS; relies on BSD sockets API.
 
-- POSIX (Linux/macOS)
+### Core Components
+- **Containers**: `std::unordered_map` (hash table for key-value storage).
+- **Utilities**: `std::stringstream` (parsing), `std::fstream` (persistence), `std::optional` (command validation).
+- **Networking**: Raw POSIX sockets (`socket`, `bind`, `listen`, `accept`, `recv`, `send`, `close`).
 
-### Core Libraries
+### Build System
+- **CMake**: Cross-platform build configuration.
+- **Compiler**: GCC ≥7 or Clang ≥5 (fully C++17 compliant).
 
-- `std::unordered_map`
-- `std::optional`
-- File Streams
-- String Streams
-
-### Core APIs
-
-- `socket()`
-- `bind()`
-- `listen()`
-- `accept()`
-- `recv()`
-- `send()`
-- `close()`
-
-### Build
-
-- CMake
-- GCC / Clang
+### Dependencies
+- Zero external libraries—pure standard library and system calls.
 
 ---
 
@@ -109,120 +129,119 @@ The server accepts a client connection, receives a text command, and passes it t
 ```
 mini-redis/
 ├── src/
-│   ├── main.cpp
-│   ├── Command.h
-│   ├── Parser.h
-│   ├── Parser.cpp
-│   ├── CommandExecutor.h
-│   ├── CommandExecutor.cpp
-│   ├── Storage.h
-│   └── Storage.cpp
+│   ├── main.cpp          # Server entry point and connection acceptor
+│   ├── Command.h         # Command enum and data structure
+│   ├── Parser.h          # Parser interface
+│   ├── Parser.cpp        # Text-to-command parsing logic
+│   ├── CommandExecutor.h # Executor interface
+│   ├── CommandExecutor.cpp # Command execution and response building
+│   ├── Storage.h         # Storage interface (in-memory + file)
+│   └── Storage.cpp       # Hash map logic and file persistence
 │
 ├── tests/
-│   └── test_client.cpp
+│   └── test_client.cpp   # TCP integration test client
 │
-├── redis.txt
-├── CMakeLists.txt
-└── README.md
+├── redis.txt             # Persistence file (auto-created on SAVE)
+├── CMakeLists.txt        # Build instructions
+└── Readme.md             # This file
 ```
 
 ---
 
 ## How to Build
 
-From the project root:
-
 ```bash
+# From the project root:
 cmake -S . -B build
 cmake --build build
 ```
+The executable `mini-redis` will be placed in `./build/`.
 
 ---
 
 ## How to Run
 
-Start the server:
+1. **Start the Server**:
+   ```bash
+   ./build/mini-redis
+   ```
+   Server listens on port 8080 on all network interfaces.
 
-```bash
-./build/mini-redis
+2. **Connect with the interactive client** (shows the `> ` prompt):
+   ```bash
+   ./build/mini-redis-client
+   ```
+
+   Or connect with netcat (the server accepts newline-delimited commands):
+   ```bash
+   nc localhost 8080
+
+   # Non-interactive commands
+   printf "SET greetings hello\\nGET greetings\\nEXIT\\n" | nc localhost 8080
+   ```
+
+### Interactive Client Example
+```text
+> SET language cpp
+OK
+> GET language
+OK cpp
+> COUNT
+OK 1
+> LIST
+language : cpp
+> SAVE
+SAVED
+> EXIT
 ```
 
-The server listens on **localhost:8080**.
-
-Connect from another terminal:
-
-```bash
-nc localhost 8080
-```
+`EXIT` closes the connection; the server does not send a command reply for it.
 
 ---
 
-## Example Usage
+## Testing
 
-```text
-SET language cpp
-OK
-
-GET language
-OK cpp
-
-COUNT
-OK 1
-
-LIST
-language : cpp
-
-SAVE
-SAVED
-
-EXIT
-```
-
-Or test non-interactively:
+The repository includes a TCP integration test client, but it is not registered as a CTest target. Build it separately and run it while the server is running:
 
 ```bash
-printf "SET foo bar\nGET foo\nEXIT\n" | nc localhost 8080
+c++ -std=c++17 tests/test_client.cpp -o build/test_client
+./build/test_client
 ```
+
+The integration test exercises commands, persistence, and invalid-command handling over a TCP connection. It writes `redis.txt` through `SAVE` and `LOAD`, so run it from a disposable working directory or back up any existing persistence file first.
+
+For manual checks, connect with `nc localhost 8080` and try `SET`, `GET`, `COUNT`, `LIST`, `SAVE`, and `LOAD`. Each command must end with Enter.
 
 ---
 
 ## Concepts Practiced
 
-- TCP socket programming
-- Client-server architecture
-- Request-response protocol design
-- Command parsing
-- Hash-based in-memory storage
-- File persistence
-- Layered software architecture
-- Modular C++ project organization
+- **Network Fundamentals**: TCP three-way handshake, socket lifecycle, buffering, and byte-stream semantics.
+- **Protocol Design**: Creating a simple, extensible request-response protocol over TCP.
+- **Memory Management**: RAII principles, avoiding leaks in long-running servers.
+- **Data Structures**: Hash tables for O(1) lookups, collision handling, and load factors.
+- **File I/O**: Serializing complex state to disk and reconstructing it accurately.
+- **Connection Handling**: A single-threaded blocking server that services one client connection at a time.
+- **Modularity**: Interface-based design for swapping implementations (e.g., persistent storage backends).
+- **Error Handling**: Usage errors for missing required arguments, unknown-command replies, newline framing across partial TCP reads, and handling of client disconnects.
 
 ---
 
-## Future Improvements
+## Why This Project?
 
-- Support the Redis Serialization Protocol (RESP)
-- Add configurable ports and persistence paths
-- Improve command validation and error handling
-- Add unit and integration tests
-- Support concurrent clients with thread-safe storage
-- Implement a thread pool
-- Add TTL expiration for keys
-- Support transactions
-- Add publish/subscribe messaging
-- Add logging, benchmarking, and configuration support
+Mini Redis is a small codebase for practicing systems concepts such as TCP networking, command parsing, in-memory storage, and persistence.
 
 ---
 
 ## Learning Outcomes
 
-- How an in-memory database stores and retrieves data efficiently
-- How TCP servers accept and manage client connections
-- How socket APIs (`socket`, `bind`, `listen`, `accept`, `recv`, `send`) work together
-- How command parsing and execution are separated using a layered architecture
-- How simple persistence can be implemented using file serialization
-- How modular C++ design improves maintainability and extensibility
-- How networking and storage components interact to build a small database server
+By studying and extending this codebase, you will:
+- Grasp how TCP servers manage state across multiple client connections.
+- Understand the trade-offs between in-memory speed and disk durability.
+- See how layered architecture prevents spaghetti code in networked applications.
+- Appreciate the role of parsers in transforming raw input into actionable commands.
+- Learn to design extensible systems where new features (like TTL or pub/sub) can be added without rewriting core logic.
+- Gain confidence in reading and writing systems-level C++ that's both efficient and maintainable.
 
 ---
 

@@ -4,7 +4,6 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <unistd.h>
-#include <cstring>
 
 struct Test
 {
@@ -29,7 +28,8 @@ bool verify_unordered_list(const std::string &received, const std::vector<std::s
 void run_test(int sock, const Test &t, bool &overall_pass)
 {
     // Send command
-    if (send(sock, t.command.c_str(), t.command.size(), 0) == -1)
+    const std::string request = t.command + "\n";
+    if (send(sock, request.c_str(), request.size(), 0) == -1)
     {
         std::cout << "Command  : " << t.command << "\nFAIL\nExpected : " << t.expected << "\nReceived : SEND FAILED\n\n";
         overall_pass = false;
@@ -37,24 +37,34 @@ void run_test(int sock, const Test &t, bool &overall_pass)
     }
 
     // Receive response
+    std::string received;
+    bool response_complete = false;
     char buffer[2048];
-    memset(buffer, 0, sizeof(buffer));
-    int bytes = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-    if (bytes <= 0)
+    while (!response_complete)
     {
-        if (t.command == "EXIT")
+        const int bytes = recv(sock, buffer, sizeof(buffer), 0);
+        if (bytes <= 0)
         {
-            std::cout << "Command  : " << t.command << "\nExpected : " << t.expected << "\nReceived : DISCONNECTED (Clean Shutdown)\nPASS\n\n";
+            if (t.command == "EXIT")
+            {
+                std::cout << "Command  : " << t.command << "\nExpected : " << t.expected << "\nReceived : DISCONNECTED (Clean Shutdown)\nPASS\n\n";
+                return;
+            }
+            std::cout << "Command  : " << t.command << "\nFAIL\nExpected : " << t.expected << "\nReceived : DISCONNECTED\n\n";
+            overall_pass = false;
             return;
         }
-        std::cout << "Command  : " << t.command << "\nFAIL\nExpected : " << t.expected << "\nReceived : DISCONNECTED\n\n";
-        overall_pass = false;
-        return;
+        for (int i = 0; i < bytes; ++i)
+        {
+            if (buffer[i] == '\0')
+            {
+                response_complete = true;
+                break;
+            }
+            received.push_back(buffer[i]);
+        }
     }
 
-    buffer[bytes] = '\0';
-    std::string received(buffer);
     if (!received.empty() && received.back() == '\n')
     {
         received.pop_back();
@@ -100,6 +110,14 @@ int main()
     if (connect(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == -1)
     {
         std::cerr << "Failed to connect to server on port 8080.\n";
+        return 1;
+    }
+
+    const std::string protocol_handshake = "MINI-REDIS-CLIENT/1\n";
+    if (send(sock, protocol_handshake.c_str(), protocol_handshake.size(), 0) == -1)
+    {
+        std::cerr << "Failed to initialize the client protocol.\n";
+        close(sock);
         return 1;
     }
 
